@@ -27,6 +27,18 @@ bob_PASSWORD='replace-me'
 
 Replace the sample credentials and remove unused accounts. Names are case sensitive. Variable interpolation is disabled. The file contains plaintext passwords. Keep it owned by your user with mode 600. Anyone with access to the file can use every account listed. On a shared computer give each Linux user a private clone and file with only accounts they may access.
 
+## Slack notifications
+
+Create a Slack incoming webhook for the channel that should receive attendance events.
+Put its URL in `SLACK_WEBHOOK_URL` in the private `.env` on the machine running the clock.
+Slack binds the channel to the webhook. The next run picks up the setting.
+
+Each successful punch and each failed attempt sends a message such as
+`Meckano · AS · Check-in · Success`. Initials come from the account alias
+(`alice.smith` gives `AS`, `alice` gives `A`). Failures include the step and a
+safe reason. Status queries, idle runs and already recorded punches stay quiet.
+A missing webhook or delivery error is logged locally and attendance continues.
+
 ## Task
 
 Set `MECKANO_TASK` in `.env` to the exact task name shown in Meckano to report it for every account listed. The task starts right after clock-in and stops right before clock-out. Leave it empty to report no task. It applies to `tick`, `in`, `out` and `schedule`.
@@ -59,6 +71,10 @@ Each Sunday through Thursday, each user gets an independent random check-in minu
 To enable real punches, add the line from [meckano.cron](meckano.cron) to the running user's `crontab -e` and ensure cron is running with `sudo systemctl enable --now cron`. Remove that line to stop. Check `schedule.log` in the clone for results.
 
 Cron runs `schedule` for all listed users every minute during the scheduled hours. Use `schedule --user alice` to restrict it to one account. Overlapping runs are skipped. Missed or failed attempts can run again within the same window. Check-out requires a check-in recorded locally that day. Review missed windows in Meckano.
+
+## Mac schedule
+
+Run `schedule` at login and every calendar minute with launchd. Missed calendar events coalesce on wake. The Mac checks in from the chosen start until the chosen end. After that it only closes an open shift. An overdue check-out takes priority even on a later day or weekend. The next run can then check in for the new workday. Meckano records the actual punch time, so review overnight hours after a late check-out.
 
 ## Desktop schedule
 

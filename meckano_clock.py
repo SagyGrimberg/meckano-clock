@@ -12,6 +12,7 @@ import subprocess
 import sys
 
 import login
+import slack
 from accounts import accounts, desktop_user, task
 from desktop import linux_idle
 
@@ -34,15 +35,24 @@ def schedule(day, name):
     return dt.time(*divmod(start, 60)), dt.time(*divmod(end, 60))
 
 
-def scheduled_action(now, name):
+def scheduled_action(now, name, catch_up=False):
     if now.weekday() in (4, 5):
         return None
     start, end = schedule(now.date(), name)
-    if start <= now.time() < dt.time(9):
+    if start <= now.time() < (end if catch_up else dt.time(9)):
         return 'in'
-    if end <= now.time() < dt.time(20):
+    if end <= now.time() and (catch_up or now.time() < dt.time(20)):
         return 'out'
     return None
+
+
+def scheduled_punch(now, name, entered, exited):
+    """Return the action and the work date it belongs to."""
+    today = now.date().isoformat()
+    catch_up = sys.platform == 'darwin'
+    if catch_up and exited < entered < today:
+        return 'out', entered
+    return scheduled_action(now, name, catch_up), today
 
 
 def at(day, time):
@@ -162,7 +172,20 @@ def read(path):
     return path.read_text() if path.exists() else ''
 
 
-def run(command, name, account, state):
+class Attendance:
+    def __init__(self, name, command):
+        self.name = name
+        self.action = {'in': 'Check-in', 'out': 'Check-out'}.get(command, 'Attendance check')
+
+    def success(self):
+        slack.report(self.name, self.action, 'Success')
+        self.action = 'Follow-up'
+
+    def failed(self, reason):
+        slack.report(self.name, self.action, f'Failed ({reason})')
+
+
+def run(command, name, account, state, attendance):
     marker = state / 'last-in'
     left = state / 'last-out'
     seen = state / 'last-active'
@@ -171,14 +194,20 @@ def run(command, name, account, state):
     tasked = state / 'last-task'
     wanted = task()
     leaving = False
+    work_date = today
     if command == 'schedule':
-        action = scheduled_action(now, name)
-        if not action or read(left) == today:
+        entered, exited = read(marker), read(left)
+
+        def due(moment):
+            return scheduled_punch(moment, name, entered, exited)
+
+        action, work_date = due(now)
+        if not action or exited == work_date:
             return
         leaving = action == 'out'
-        if leaving and read(marker) != today:
+        if leaving and entered != work_date:
             return
-        if not leaving and read(marker) == today and (not wanted or read(tasked) == today):
+        if not leaving and entered == today and (not wanted or read(tasked) == today):
             return
     if command == 'tick':
         if read(left) == today:
@@ -193,6 +222,12 @@ def run(command, name, account, state):
                 return
         elif not working:
             return
+    if leaving:
+        attendance.action = 'Check-out'
+    elif command == 'tick' and read(marker) == today:
+        attendance.action = 'Task start'
+    elif command in ('tick', 'schedule'):
+        attendance.action = 'Check-in'
     for flag in ('DEBUG', 'PWDEBUG'):
         os.environ.pop(flag, None)
     with login.sync_playwright() as pw:
@@ -205,21 +240,25 @@ def run(command, name, account, state):
             if command == 'status':
                 print(name, data['state'], data.get('checkinAt') or '')
                 return
-            if command == 'schedule' and scheduled_action(dt.datetime.now().astimezone(), name) != action:
+            if command == 'schedule' and due(dt.datetime.now().astimezone()) != (action, work_date):
                 return
             if command == 'out' or leaving:
                 if data['state'] == 'in':
-                    if leaving and now >= at(now.date(), CLOSING):
+                    if command == 'tick' and leaving and now >= at(now.date(), CLOSING):
+                        attendance.failed('past closing time, correct in Meckano')
                         left.write_text(today)
                         notify(f"{name} is still clocked in. Fix today's clock-out in Meckano")
                         return
                     if wanted:
+                        attendance.action = 'Task stop'
                         stop_task(page)
+                        attendance.action = 'Check-out'
                     punch(page, 'out')
+                    attendance.success()
                     notify(f"{name} clocked out at {dt.datetime.now():%H:%M}")
                 else:
                     print(name, 'Already clocked out')
-                left.write_text(today)
+                left.write_text(work_date)
                 return
             started = command in ('tick', 'schedule') and read(marker) == today
             if command in ('tick', 'schedule') and not started:
@@ -230,7 +269,7 @@ def run(command, name, account, state):
                     if not wanted:
                         return
                     started = True
-                elif command == 'schedule' and scheduled_action(dt.datetime.now().astimezone(), name) != 'in':
+                elif command == 'schedule' and due(dt.datetime.now().astimezone()) != ('in', today):
                     return
                 elif command == 'tick' and not active(dt.datetime.now().astimezone()):
                     return
@@ -243,11 +282,15 @@ def run(command, name, account, state):
                 if command == 'in':
                     print(name, 'Already clocked in', data.get('checkinAt'))
             else:
+                attendance.action = 'Check-in'
                 data = punch(page, 'in')
+                attendance.success()
                 marker.write_text(today)
                 notify(f"{name} clocked in at {data.get('checkinAt')}")
             if wanted:
+                attendance.action = 'Task start'
                 start_task(page, wanted)
+                attendance.action = 'Follow-up'
                 tasked.write_text(today)
                 print(name, 'Task running', flush=True)
         finally:
@@ -269,13 +312,16 @@ def execute(command, name, account):
     with (state / 'lock').open('w') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         problem = state / 'problem'
+        attendance = Attendance(name, command)
         try:
-            run(command, name, account, state)
+            run(command, name, account, state, attendance)
             marker = state / 'last-in'
             if command == 'tick' and marker.exists() and marker.read_text() == dt.date.today().isoformat():
                 problem.unlink(missing_ok=True)
             return True
         except (Exception, SystemExit) as exc:
+            if command != 'status':
+                attendance.failed(str(exc) if isinstance(exc, Problem) else type(exc).__name__)
             # Playwright error messages may contain input values.
             message = (f"{name}: {exc}" if isinstance(exc, Problem)
                        else f"Check Meckano {name} {command} ({type(exc).__name__})")

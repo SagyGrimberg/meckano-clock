@@ -85,9 +85,20 @@ class ClockTests(unittest.TestCase):
                 patch.object(clock, 'login') as login:
             browser = login.launch.return_value
             browser.new_page.return_value.get_by_test_id.return_value.inner_text.return_value = recent
-            clock.run(command, 'alice', None, state)
+            with patch.object(clock.slack, 'report') as self.report:
+                clock.run(command, 'alice', None, state, clock.Attendance('alice', command))
             self.notified = notify.call_count
         return punches
+
+    def test_slack_punches(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state, server = clock.Path(directory), {'state': 'out'}
+            self.tick(state, '09:00', True, server)
+            self.report.assert_called_once_with('alice', 'Check-in', 'Success')
+            self.tick(state, '09:05', True, server)
+            self.report.assert_not_called()
+            self.tick(state, '17:30', False, server)
+            self.report.assert_called_once_with('alice', 'Check-out', 'Success')
 
     def test_daily_schedule(self):
         day = dt.date(2026, 12, 31)
@@ -111,6 +122,35 @@ class ClockTests(unittest.TestCase):
                 with self.subTest(time):
                     self.assertEqual(self.tick(state, time, False, server, 'schedule'), expected)
 
+    @patch.object(clock.sys, 'platform', 'darwin')
+    @patch.object(clock, 'schedule', return_value=(dt.time(7, 34), dt.time(18, 16)))
+    def test_mac_wake(self, schedule):
+        with tempfile.TemporaryDirectory() as directory:
+            state, server = clock.Path(directory), {'state': 'out'}
+            for time, expected in [('07:33', []), ('11:52', ['in', 'work']), ('12:00', []),
+                                   ('18:15', []), ('23:30', ['stop', 'out']), ('23:31', [])]:
+                with self.subTest(time):
+                    self.assertEqual(self.tick(state, time, False, server, 'schedule', 'work'), expected)
+                    if expected:
+                        self.report.assert_called_once_with('alice', 'Check-in' if 'in' in expected
+                                                            else 'Check-out', 'Success')
+        with tempfile.TemporaryDirectory() as directory:
+            self.assertEqual(self.tick(clock.Path(directory), '18:17', False,
+                                       {'state': 'out'}, 'schedule'), [])
+
+    @patch.object(clock.sys, 'platform', 'darwin')
+    def test_mac_overnight_checkout(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state, server = clock.Path(directory), {'state': 'in'}
+            (state / 'last-in').write_text('2026-12-30')
+            self.assertEqual(self.tick(state, '10:00', False, server, 'schedule'), ['out'])
+            self.assertEqual((state / 'last-out').read_text(), '2026-12-30')
+            self.assertEqual(self.tick(state, '10:01', False, server, 'schedule'), ['in'])
+            friday = dt.datetime(2027, 1, 1, 4)
+            self.assertEqual(clock.scheduled_punch(friday, 'alice', '2026-12-31', ''), ('out', '2026-12-31'))
+            self.assertIsNone(clock.scheduled_punch(friday, 'alice', '2026-12-31', '2026-12-31')[0])
+
+    @patch.object(clock.sys, 'platform', 'linux')
     def test_schedule_cutoffs_and_missing_checkin(self):
         with tempfile.TemporaryDirectory() as directory:
             state = clock.Path(directory)
@@ -261,3 +301,44 @@ class LinuxTests(unittest.TestCase):
                 self.assertEqual(page.context.cookies()[0]['value'], email)
                 page.close()
             browser.close()
+
+
+class SlackTests(unittest.TestCase):
+    @patch.object(clock.slack, 'report')
+    @patch.object(clock, 'notify')
+    @patch.object(clock, 'login')
+    @patch.object(clock, 'task', return_value='')
+    def test_each_failed_attempt(self, task, login, notify, report):
+        login.sign_in.side_effect = RuntimeError('sensitive input')
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+                clock, 'STATE', clock.Path(directory)), patch('sys.stderr'):
+            for _ in range(2):
+                self.assertFalse(clock.execute('out', 'alice', None))
+            self.assertEqual(notify.call_count, 1)
+            self.assertEqual([c.args for c in report.call_args_list],
+                             [('alice', 'Check-out', 'Failed (RuntimeError)')] * 2)
+
+    @patch.object(clock.slack, 'settings')
+    @patch.object(clock.slack, 'HTTPSConnection')
+    def test_webhook(self, connect, settings):
+        import json
+        settings.return_value = {'SLACK_WEBHOOK_URL': 'https://hooks.slack.com/services/T/B/secret'}
+        connection = connect.return_value
+        response = connection.getresponse.return_value
+        response.status, response.read.return_value = 200, b'ok'
+        clock.slack.report('alice.smith', 'Check-in', 'Success')
+        method, path, body, headers = connection.request.call_args.args
+        self.assertEqual((method, path), ('POST', '/services/T/B/secret'))
+        self.assertEqual(json.loads(body), {'text': 'Meckano · AS · Check-in · Success'})
+        connection.request.side_effect = TimeoutError('secret')
+        with patch('sys.stderr') as errors:
+            clock.slack.report('alice.smith', 'Check-out', 'Success')
+            self.assertNotIn('secret', str(errors.write.call_args_list))
+            errors.write.assert_called()
+
+    @patch.object(clock.slack, 'settings', return_value={})
+    @patch.object(clock.slack, 'HTTPSConnection')
+    def test_requires_webhook(self, connect, settings):
+        with patch('sys.stderr'):
+            clock.slack.report('alice', 'Check-in', 'Success')
+        connect.assert_not_called()
