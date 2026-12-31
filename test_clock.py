@@ -1,6 +1,7 @@
 import datetime as dt
+import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 import meckano_clock as clock
 
 
@@ -43,6 +44,74 @@ class ClockTests(unittest.TestCase):
             browser.close()
 
 
+    def test_punch_out(self):
+        with clock.login.sync_playwright() as pw:
+            browser = clock.login.launch(pw)
+            page = browser.new_page()
+            page.set_default_timeout(2000)
+            page.set_content("""
+            <span data-testid="clock-switch-in">in</span>
+            <button data-testid="clock-dial" onclick="done=true">Go</button>
+            <div hidden><input type="checkbox" data-testid="clock-disclaimer-check"></div>
+            """)
+            page.evaluate('window.done=false')
+            with patch.object(clock, 'status',
+                              lambda p: {'state': 'out' if p.evaluate('done') else 'in'}):
+                self.assertEqual(clock.punch(page, 'out')['state'], 'out')
+            browser.close()
+
+    def tick(self, state, time, working, server):
+        """Run one tick at a time today against a fake Meckano; return the punches."""
+        now = clock.at(dt.date(2026, 12, 31), dt.time.fromisoformat(time))
+        punches = []
+
+        def punch(page, target):
+            punches.append(target)
+            server['state'] = target
+            return dict(server)
+
+        class Clock(dt.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return now
+        fake = MagicMock(wraps=dt, datetime=Clock)
+        recent = '31.12.2026' if server.get('today') else '30.12.2026'
+        with patch.object(clock, 'dt', fake), patch.object(clock, 'active', return_value=working), \
+                patch.object(clock, 'punch', punch), patch.object(clock, 'notify') as notify, \
+                patch.object(clock, 'status', lambda page: dict(server)), \
+                patch.object(clock, 'login') as login:
+            browser = login.launch.return_value
+            browser.new_page.return_value.get_by_test_id.return_value.inner_text.return_value = recent
+            clock.run('tick', 'alice', None, state)
+            self.notified = notify.call_count
+        return punches
+
+    def test_day(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state, server = clock.Path(directory), {'state': 'out'}
+            for time, working, expected in [
+                    ('08:55', False, []), ('09:10', True, ['in']), ('12:00', True, []),
+                    ('13:00', False, []), ('17:30', True, []), ('17:40', False, []),
+                    ('17:45', False, ['out']), ('18:30', True, [])]:
+                with self.subTest(time):
+                    self.assertEqual(self.tick(state, time, working, server), expected)
+
+    def test_late_evening(self):
+        for time, expected in [('21:45', []), ('21:50', ['out']), ('22:05', [])]:
+            with self.subTest(time), tempfile.TemporaryDirectory() as directory:
+                state = clock.Path(directory)
+                (state / 'last-in').write_text('2026-12-31')
+                (state / 'last-active').write_text(
+                    clock.at(dt.date(2026, 12, 31), dt.time(21, 40)).isoformat())
+                self.assertEqual(self.tick(state, time, time < '22', {'state': 'in'}), expected)
+                self.assertEqual(self.notified, len(expected) or int(time > '22'))
+
+    def test_open_earlier_day(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaises(clock.OpenShift):
+                self.tick(clock.Path(directory), '09:10', True, {'state': 'in'})
+
+
 class LinuxTests(unittest.TestCase):
     @patch.object(clock.sys, 'platform', 'linux')
     def test_linux_activity(self):
@@ -61,7 +130,6 @@ class LinuxTests(unittest.TestCase):
 
     def test_env(self):
         import accounts
-        import tempfile
         with tempfile.TemporaryDirectory() as directory:
             path = clock.Path(directory) / '.env'
             path.write_text(accounts.ENV.with_name('.env.example').read_text().replace(

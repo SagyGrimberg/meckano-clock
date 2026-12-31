@@ -1,6 +1,6 @@
 # Meckano clock
 
-Playwright clock-in for Linux desktops and macOS. Clock-out is manual. When Meckano asks for a work-from-home declaration the script checks it automatically. Only use this where the declaration is accurate.
+Playwright clock-in and clock-out for Linux desktops and macOS. When Meckano asks for a work-from-home declaration the script checks it automatically. Only use this where the declaration is accurate.
 
 ## Linux desktop
 
@@ -37,7 +37,7 @@ Replace the sample credentials and remove unused accounts. Names are case sensit
 .venv/bin/python -m unittest
 ```
 
-Status opens a fresh browser for each account. Tests use local fixtures. Run `.venv/bin/python meckano_clock.py in --user alice` for an immediate real clock-in if currently out. With no account option, commands select the desktop username. Only status supports `--all`.
+Status opens a fresh browser for each account. Tests use local fixtures. Run `.venv/bin/python meckano_clock.py in --user alice` for an immediate real clock-in if currently out, or `out` for a clock-out. With no account option, commands select the desktop username. Only status supports `--all`.
 
 ## Schedule
 
@@ -47,7 +47,7 @@ To check idle detection before enabling the timer, run the following from a desk
 .venv/bin/python -c 'from desktop import linux_idle; print(linux_idle())'
 ```
 
-The timer runs a real `tick` every five minutes. It checks only the account matching the local desktop username. A tick requires an active unlocked local session with less than five minutes of inactivity. Sunday through Thursday the daily window opens between 08:23 and 08:40 and closes between 19:20 and 19:40 in local time. Recent reports and per-account markers under `~/.local/state/meckano-clock` prevent repeat scheduled entries.
+The timer runs a real `tick` every five minutes. It checks only the account matching the local desktop username. A tick requires an active unlocked local session with less than five minutes of inactivity. Sunday through Thursday it clocks in at your first activity after 08:00 local time. From 17:00 it clocks out once you have been away for 15 minutes, and at 21:50 if you are still working. Meckano records the time of the punch, so a computer that sleeps before then misses the clock-out and you get a notification to fix it. Recent reports and per-account markers under `~/.local/state/meckano-clock` prevent repeat scheduled entries. After a clock-out the timer does nothing until the next day.
 
 ```sh
 mkdir -p ~/.config/systemd/user
