@@ -1,0 +1,11 @@
+[Unit]
+Description=Check Meckano attendance every five minutes
+PartOf=graphical-session.target
+
+[Timer]
+OnActiveSec=15s
+OnUnitActiveSec=5min
+AccuracySec=5s
+
+[Install]
+WantedBy=graphical-session.target

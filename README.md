@@ -1,32 +1,65 @@
 # Meckano clock
 
-A macOS Playwright script for checking attendance and clocking in. When Meckano requests a work-from-home declaration, the script checks it automatically. Only use this where that declaration is accurate. Clock-out is manual.
+Playwright clock-in for Linux desktops and macOS. Clock-out is manual. When Meckano asks for a work-from-home declaration the script checks it automatically. Only use this where the declaration is accurate.
 
-## Setup
+## Linux desktop
 
-Install Google Chrome and Python 3. Run in zsh from the project directory.
+Use a systemd desktop with X11 or GNOME Wayland. The timer expects the repository at `~/meckano-clock`. For Debian or Ubuntu, run these commands from the clone.
 
-```zsh
+```sh
+sudo apt-get install python3-venv libatomic1 libglib2.0-bin libnotify-bin xprintidle
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python -m playwright install --with-deps chromium --only-shell
+(umask 077 && cp -n .env.example .env)
+id -un
+nano .env
 ```
 
-If the login is missing from macOS Keychain, save it once. Enter the password at the prompt.
+Use the output of `id -un` as the scheduled account name. For example, if your desktop login is alice, a two-account file looks like this.
 
-```zsh
-read "MKANO_USER?Meckano email: "
-security add-generic-password -s mkano -a "$MKANO_USER" -U -w
+```dotenv
+MECKANO_USERS=alice,bob
+alice_EMAIL=alice@example.com
+alice_PASSWORD='replace-me'
+bob_EMAIL=bob@example.com
+bob_PASSWORD='replace-me'
 ```
+
+Replace the sample credentials and remove unused accounts. Names are case sensitive. Variable interpolation is disabled. The file contains plaintext passwords. Keep it owned by your user with mode 600. Anyone with access to the file can use every account listed. On a shared computer give each Linux user a private clone and file with only accounts they may access.
 
 ## Commands
 
-- `.venv/bin/python meckano_clock.py status` reads the current clock state.
-- `.venv/bin/python meckano_clock.py in` clocks in immediately if currently out.
-- `.venv/bin/python meckano_clock.py tick` runs one scheduled check. It can create a real attendance entry.
-- `.venv/bin/python -m unittest` runs local tests without accessing Meckano.
+```sh
+.venv/bin/python meckano_clock.py users
+.venv/bin/python meckano_clock.py status --all
+.venv/bin/python meckano_clock.py status --user bob
+.venv/bin/python -m unittest
+```
 
-## Scheduling
+Status opens a fresh browser for each account. Tests use local fixtures. Run `.venv/bin/python meckano_clock.py in --user alice` for an immediate real clock-in if currently out. With no account option, commands select the desktop username. Only status supports `--all`.
 
-The local launch agent `com.sagy.meckano-clock` runs `tick` every 300 seconds and on load. On a new Mac, create a user LaunchAgent with the absolute paths to the virtual environment's Python and the script, followed by `tick`. The machine-specific plist lives outside the repository.
+## Schedule
 
-On Sunday through Thursday, the script checks for an unlocked Mac with activity in the last five minutes. The daily window opens between 08:23 and 08:40 and closes between 19:20 and 19:40 local time. A local marker and the dashboard's recent reports prevent repeat scheduled clock-ins. State and logs live in `~/.local/state/meckano-clock`.
+To check idle detection before enabling the timer, run the following from a desktop terminal. Expect a number of seconds while active. A missing or locked session returns `None`. An unavailable idle provider prevents clock-in.
+
+```sh
+.venv/bin/python -c 'from desktop import linux_idle; print(linux_idle())'
+```
+
+The timer runs a real `tick` every five minutes. It checks only the account matching the local desktop username. A tick requires an active unlocked local session with less than five minutes of inactivity. Sunday through Thursday the daily window opens between 08:23 and 08:40 and closes between 19:20 and 19:40 in local time. Recent reports and per-account markers under `~/.local/state/meckano-clock` prevent repeat scheduled entries.
+
+```sh
+mkdir -p ~/.config/systemd/user
+cp meckano-clock.service meckano-clock.timer ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now meckano-clock.timer
+systemctl --user list-timers meckano-clock.timer
+journalctl --user -u meckano-clock.service -n 20
+```
+
+Disable with `systemctl --user disable --now meckano-clock.timer`. For another clone location adjust both paths in the service before installing.
+
+## Existing Mac setup
+
+Use Google Chrome and install requirements in the virtual environment. The existing launch agent runs the same tick command. When no .env exists on macOS, the original mkano Keychain entry and existing state still work. Linux always requires .env.

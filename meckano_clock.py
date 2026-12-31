@@ -1,4 +1,6 @@
 """Meckano attendance via the dashboard. Run with status, in or tick."""
+import argparse
+import shutil
 import datetime as dt
 import fcntl
 import os
@@ -10,9 +12,11 @@ import subprocess
 import sys
 
 import login
+from accounts import accounts, desktop_user
+from desktop import linux_idle
 
 STATE = Path.home() / ".local/state/meckano-clock"
-MARKER = STATE / "last-in"
+marker = STATE / "last-in"
 
 
 def work_window(day):
@@ -27,6 +31,9 @@ def active(now):
     opening, cutoff = work_window(now.date())
     if now.weekday() in (4, 5) or not opening <= now < cutoff:
         return False
+    if sys.platform == 'linux':
+        idle = linux_idle()
+        return idle is not None and idle < 300 and now - dt.timedelta(seconds=idle) >= opening
     output = subprocess.check_output(['/usr/sbin/ioreg', '-c', 'IOHIDSystem'])
     idle = re.search(rb'"HIDIdleTime" = (\d+)', output)
     if not idle:
@@ -75,66 +82,100 @@ def punch(page, target):
     raise RuntimeError("Could not confirm attendance")
 
 
-def run(command):
+def run(command, name, account, state):
+    marker = state / 'last-in'
     now = dt.datetime.now().astimezone()
     today = now.date().isoformat()
     if command == 'tick':
-        if MARKER.exists() and MARKER.read_text() == today:
+        if marker.exists() and marker.read_text() == today:
             return
         if not active(now):
             return
-    for name in ('DEBUG', 'PWDEBUG'):
-        os.environ.pop(name, None)
+    for flag in ('DEBUG', 'PWDEBUG'):
+        os.environ.pop(flag, None)
     with login.sync_playwright() as pw:
-        browser = pw.chromium.launch(channel='chrome')
+        browser = login.launch(pw)
         try:
             page = browser.new_page(service_workers='block')
             page.set_default_timeout(15000)
-            login.sign_in(page)
+            login.sign_in(page, account)
             data = status(page)
             if command == 'status':
-                print(data['state'], data.get('checkinAt') or '')
+                print(name, data['state'], data.get('checkinAt') or '')
                 return
             if command == 'tick':
                 recent = page.get_by_test_id('dashboard-card-recent-reports')
                 recent.get_by_text(re.compile(r'\d{2}\.\d{2}\.\d{4}')).first.wait_for()
                 if now.strftime('%d.%m.%Y') in recent.inner_text():
-                    MARKER.write_text(today)
+                    marker.write_text(today)
                     return
                 if not active(dt.datetime.now().astimezone()):
                     return
             if data['state'] == 'in':
-                print('Already clocked in', data.get('checkinAt'))
+                print(name, 'Already clocked in', data.get('checkinAt'))
                 return
             data = punch(page, 'in')
-            MARKER.write_text(today)
-            notify(f"Clocked in at {data.get('checkinAt')}")
+            marker.write_text(today)
+            notify(f"{name} clocked in at {data.get('checkinAt')}")
         finally:
             browser.close()
 
 
 def notify(message):
     print(dt.datetime.now().isoformat(timespec='seconds'), message, flush=True)
+    if sys.platform == 'linux':
+        if shutil.which('notify-send'):
+            subprocess.run(['notify-send', 'Meckano clock', message], check=False)
+        return
     subprocess.run(['/usr/bin/osascript', '-e', 'on run argv\n display notification (item 1 of argv) with title "Meckano clock"\nend run', message], check=False)
 
 
-if __name__ == '__main__':
-    os.umask(0o077)
-    STATE.mkdir(parents=True, exist_ok=True)
-    command = sys.argv[1] if len(sys.argv) == 2 else 'status'
-    if command not in {'status', 'tick', 'in'}:
-        raise SystemExit('Use status, tick or in')
-    with (STATE / 'lock').open('w') as lock:
+def execute(command, name, account):
+    state = STATE if account is None else STATE / 'accounts' / name
+    state.mkdir(parents=True, exist_ok=True)
+    with (state / 'lock').open('w') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        problem = STATE / 'problem'
+        problem = state / 'problem'
         try:
-            run(command)
-            if command == "tick" and MARKER.exists() and MARKER.read_text() == dt.date.today().isoformat():
+            run(command, name, account, state)
+            marker = state / 'last-in'
+            if command == 'tick' and marker.exists() and marker.read_text() == dt.date.today().isoformat():
                 problem.unlink(missing_ok=True)
+            return True
         except (Exception, SystemExit) as exc:
-            # Never log Playwright input values.
-            message = f"Check Meckano {command} ({type(exc).__name__})"
+            # Playwright error messages may contain input values.
+            message = f"Check Meckano {name} {command} ({type(exc).__name__})"
             if not problem.exists() or problem.read_text() != message:
                 problem.write_text(message)
                 notify(message)
-            raise SystemExit(message) from None
+            else:
+                print(message, file=sys.stderr)
+            return False
+
+
+def main(argv=None):
+    os.umask(0o077)
+    parser = argparse.ArgumentParser()
+    parser.add_argument('command', choices=['status', 'in', 'tick', 'users'], nargs='?', default='status')
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument('--user')
+    group.add_argument('--all', action='store_true')
+    args = parser.parse_args(argv)
+    configured = accounts()
+    if args.command == 'users':
+        print(*configured, sep='\n')
+        return
+    if args.all and args.command != 'status':
+        parser.error('--all is for status only')
+    if args.command == 'tick' and args.user:
+        parser.error('tick uses the current desktop username')
+    names = list(configured) if args.all else [args.user or desktop_user()]
+    if any(name not in configured for name in names):
+        parser.error('No matching account. Check users or MECKANO_USERS.')
+    results = [execute(args.command, name, configured[name]) for name in names]
+    if not all(results):
+        raise SystemExit(1)
+
+
+if __name__ == '__main__':
+    main()

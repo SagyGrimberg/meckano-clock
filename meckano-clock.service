@@ -1,0 +1,10 @@
+[Unit]
+Description=Check Meckano attendance for the active desktop user
+PartOf=graphical-session.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/meckano-clock
+ExecStart=%h/meckano-clock/.venv/bin/python meckano_clock.py tick
+UMask=0077
+TimeoutStartSec=120
