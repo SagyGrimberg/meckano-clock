@@ -154,7 +154,11 @@ class ClockTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, patch.object(
                 clock, 'schedule', return_value=(dt.time(7, 30), dt.time(18, 30))):
             state, server = clock.Path(directory), {'state': 'out'}
-            self.assertEqual(self.tick(state, '07:30', False, server, 'schedule', 'work'), ['in'])
+            self.assertEqual(self.tick(state, '07:30', False, server, 'schedule', 'work'), ['in', 'work'])
+            self.assertEqual(self.tick(state, '07:31', False, server, 'schedule', 'work'), [])
+            (state / 'last-task').unlink()  # Retry an incomplete task start.
+            self.assertEqual(self.tick(state, '07:32', False, server, 'schedule', 'work'), ['work'])
+            self.assertEqual(self.tick(state, '18:30', False, server, 'schedule', 'work'), ['stop', 'out'])
 
     def test_task_setting(self):
         import accounts

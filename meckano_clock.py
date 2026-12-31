@@ -169,15 +169,16 @@ def run(command, name, account, state):
     now = dt.datetime.now().astimezone()
     today = now.date().isoformat()
     tasked = state / 'last-task'
-    # Task hours come from real activity or a manual punch, never from random times.
-    wanted = '' if command == 'schedule' else task()
+    wanted = task()
     leaving = False
     if command == 'schedule':
         action = scheduled_action(now, name)
         if not action or read(left) == today:
             return
         leaving = action == 'out'
-        if leaving != (read(marker) == today):
+        if leaving and read(marker) != today:
+            return
+        if not leaving and read(marker) == today and (not wanted or read(tasked) == today):
             return
     if command == 'tick':
         if read(left) == today:
@@ -220,7 +221,7 @@ def run(command, name, account, state):
                     print(name, 'Already clocked out')
                 left.write_text(today)
                 return
-            started = command == 'tick' and read(marker) == today
+            started = command in ('tick', 'schedule') and read(marker) == today
             if command in ('tick', 'schedule') and not started:
                 recent = page.get_by_test_id('dashboard-card-recent-reports')
                 recent.get_by_text(re.compile(r'\d{2}\.\d{2}\.\d{4}')).first.wait_for()

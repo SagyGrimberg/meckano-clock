@@ -29,7 +29,7 @@ Replace the sample credentials and remove unused accounts. Names are case sensit
 
 ## Task
 
-Set `MECKANO_TASK` in `.env` to the exact task name shown in Meckano to report it for every account listed. The task starts right after clock-in and stops right before clock-out. Leave it empty to report no task. It applies to `tick`, `in` and `out`, not to the random `schedule`.
+Set `MECKANO_TASK` in `.env` to the exact task name shown in Meckano to report it for every account listed. The task starts right after clock-in and stops right before clock-out. Leave it empty to report no task. It applies to `tick`, `in`, `out` and `schedule`.
 
 ```dotenv
 MECKANO_TASK='1 - Example project - 12345'
