@@ -60,7 +60,7 @@ class ClockTests(unittest.TestCase):
                 self.assertEqual(clock.punch(page, 'out')['state'], 'out')
             browser.close()
 
-    def tick(self, state, time, working, server, command="tick"):
+    def tick(self, state, time, working, server, command="tick", wanted=""):
         """Run one tick at a time today against a fake Meckano; return the punches."""
         now = clock.at(dt.date(2026, 12, 31), dt.time.fromisoformat(time))
         punches = []
@@ -79,6 +79,9 @@ class ClockTests(unittest.TestCase):
         with patch.object(clock, 'dt', fake), patch.object(clock, 'active', return_value=working), \
                 patch.object(clock, 'punch', punch), patch.object(clock, 'notify') as notify, \
                 patch.object(clock, 'status', lambda page: dict(server)), \
+                patch.object(clock, 'task', return_value=wanted), \
+                patch.object(clock, 'start_task', lambda page, name: punches.append(name)), \
+                patch.object(clock, 'stop_task', lambda page: punches.append('stop')), \
                 patch.object(clock, 'login') as login:
             browser = login.launch.return_value
             browser.new_page.return_value.get_by_test_id.return_value.inner_text.return_value = recent
@@ -136,9 +139,37 @@ class ClockTests(unittest.TestCase):
                 self.assertEqual(self.tick(state, time, time < '22', {'state': 'in'}), expected)
                 self.assertEqual(self.notified, len(expected) or int(time > '22'))
 
+    def test_task(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state, server = clock.Path(directory), {'state': 'out'}
+            for time, working, expected in [
+                    ('09:10', True, ['in', 'work']), ('12:00', True, []), ('17:30', False, ['stop', 'out'])]:
+                with self.subTest(time):
+                    self.assertEqual(self.tick(state, time, working, server, wanted='work'), expected)
+        with tempfile.TemporaryDirectory() as directory:
+            # Clocked in by hand: only the task is added.
+            state, server = clock.Path(directory), {'state': 'in', 'today': True}
+            self.assertEqual(self.tick(state, '09:10', True, server, wanted='work'), ['work'])
+            self.assertEqual(self.tick(state, '09:15', True, server, wanted='work'), [])
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+                clock, 'schedule', return_value=(dt.time(7, 30), dt.time(18, 30))):
+            state, server = clock.Path(directory), {'state': 'out'}
+            self.assertEqual(self.tick(state, '07:30', False, server, 'schedule', 'work'), ['in'])
+
+    def test_task_setting(self):
+        import accounts
+        with tempfile.TemporaryDirectory() as directory:
+            path = clock.Path(directory) / '.env'
+            self.assertEqual(accounts.task(path), '')
+            path.write_text("MECKANO_TASK='1 - רשות - 5'\n")
+            path.chmod(0o600)
+            self.assertEqual(accounts.task(path), '1 - רשות - 5')
+            with patch.object(accounts.sys, 'platform', 'darwin'):
+                self.assertEqual(list(accounts.accounts(path).values()), [None])
+
     def test_open_earlier_day(self):
         with tempfile.TemporaryDirectory() as directory:
-            with self.assertRaises(clock.OpenShift):
+            with self.assertRaises(clock.Problem):
                 self.tick(clock.Path(directory), '09:10', True, {'state': 'in'})
 
 

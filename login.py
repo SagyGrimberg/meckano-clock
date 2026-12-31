@@ -3,7 +3,7 @@ import sys
 import re
 import subprocess
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import TimeoutError, sync_playwright
 
 BASE = "https://app.meckano.co.il"
 KEYCHAIN = ["/usr/bin/security", "find-generic-password", "-s", "mkano"]

@@ -12,7 +12,7 @@ import subprocess
 import sys
 
 import login
-from accounts import accounts, desktop_user
+from accounts import accounts, desktop_user, task
 from desktop import linux_idle
 
 STATE = Path.home() / ".local/state/meckano-clock"
@@ -91,12 +91,8 @@ def status(page):
     return data
 
 
-def punch(page, target):
-    switch = 'out' if target == 'in' else 'in'
-    page.get_by_test_id('clock-switch-' + switch).wait_for()
-    if status(page)['state'] == target:
-        return status(page)
-    page.get_by_test_id('clock-dial').click()
+def confirm(page, done):
+    """Wait for done() after a click, accepting the home declaration if it is asked."""
     box = page.get_by_test_id('clock-disclaimer-check')
     confirmed = False
     for _ in range(20):
@@ -110,14 +106,56 @@ def punch(page, target):
                 raise RuntimeError("Home declaration unavailable")
             page.get_by_text('אישור', exact=True).filter(visible=True).click()
             confirmed = True
-        data = status(page)
-        if data['state'] == target:
-            return data
+        if done():
+            return
     raise RuntimeError("Could not confirm attendance")
 
 
-class OpenShift(Exception):
-    """An earlier day has no clock-out."""
+def punch(page, target):
+    switch = 'out' if target == 'in' else 'in'
+    page.get_by_test_id('clock-switch-' + switch).wait_for()
+    if status(page)['state'] != target:
+        page.get_by_test_id('clock-dial').click()
+        confirm(page, lambda: status(page)['state'] == target)
+    return status(page)
+
+
+def running_task(page):
+    """The name of the running task, or '' when none is running."""
+    response = page.request.get(login.BASE + '/clock/task', max_redirects=0,
+                                headers={'Accept': 'application/json'})
+    if response.status != 200 or not response.json().get('ok'):
+        raise RuntimeError("Tasks unavailable")
+    return (response.json().get('running') or {}).get('description', '')
+
+
+def start_task(page, wanted):
+    current = running_task(page)
+    if current == wanted:
+        return
+    if current:
+        raise Problem("Another task is already running in Meckano")
+    picker = page.get_by_test_id('task-selector-picker')
+    option = picker.locator('[data-option]').filter(
+        has_text=re.compile(r'^\s*' + re.escape(wanted) + r'\s*$'))
+    try:
+        option.wait_for(state='attached')
+    except login.TimeoutError:
+        raise Problem("MECKANO_TASK is not in your Meckano task list") from None
+    picker.get_by_test_id('dropdown-trigger').click()
+    option.click()
+    page.get_by_test_id('task-selector-start').click()
+    confirm(page, lambda: running_task(page) == wanted)
+
+
+def stop_task(page):
+    if running_task(page):
+        page.get_by_test_id('task-selector-stop').click()
+        confirm(page, lambda: not running_task(page))
+
+
+class Problem(Exception):
+    """A problem whose message is safe to show."""
 
 
 def read(path):
@@ -130,6 +168,9 @@ def run(command, name, account, state):
     seen = state / 'last-active'
     now = dt.datetime.now().astimezone()
     today = now.date().isoformat()
+    tasked = state / 'last-task'
+    # Task hours come from real activity or a manual punch, never from random times.
+    wanted = '' if command == 'schedule' else task()
     leaving = False
     if command == 'schedule':
         action = scheduled_action(now, name)
@@ -146,9 +187,9 @@ def run(command, name, account, state):
             seen.write_text(now.isoformat())
         if read(marker) == today:
             last_active = dt.datetime.fromisoformat(read(seen) or at(now.date(), OPENING).isoformat())
-            if not should_leave(now, last_active):
+            leaving = should_leave(now, last_active)
+            if not leaving and (not wanted or read(tasked) == today):
                 return
-            leaving = True
         elif not working:
             return
     for flag in ('DEBUG', 'PWDEBUG'):
@@ -171,30 +212,43 @@ def run(command, name, account, state):
                         left.write_text(today)
                         notify(f"{name} is still clocked in. Fix today's clock-out in Meckano")
                         return
+                    if wanted:
+                        stop_task(page)
                     punch(page, 'out')
                     notify(f"{name} clocked out at {dt.datetime.now():%H:%M}")
                 else:
                     print(name, 'Already clocked out')
                 left.write_text(today)
                 return
-            if command in ('tick', 'schedule'):
+            started = command == 'tick' and read(marker) == today
+            if command in ('tick', 'schedule') and not started:
                 recent = page.get_by_test_id('dashboard-card-recent-reports')
                 recent.get_by_text(re.compile(r'\d{2}\.\d{2}\.\d{4}')).first.wait_for()
                 if now.strftime('%d.%m.%Y') in recent.inner_text():
                     marker.write_text(today)
+                    if not wanted:
+                        return
+                    started = True
+                elif command == 'schedule' and scheduled_action(dt.datetime.now().astimezone(), name) != 'in':
                     return
-                if command == 'schedule' and scheduled_action(dt.datetime.now().astimezone(), name) != 'in':
+                elif command == 'tick' and not active(dt.datetime.now().astimezone()):
                     return
-                if command == 'tick' and not active(dt.datetime.now().astimezone()):
-                    return
-            if data['state'] == 'in':
-                if command in ('tick', 'schedule'):
-                    raise OpenShift("Still clocked in from an earlier day. Fix it in Meckano")
-                print(name, 'Already clocked in', data.get('checkinAt'))
+            if started and data['state'] == 'out':
+                tasked.write_text(today)  # Clocked out by hand, so there is nothing to report.
                 return
-            data = punch(page, 'in')
-            marker.write_text(today)
-            notify(f"{name} clocked in at {data.get('checkinAt')}")
+            if data['state'] == 'in':
+                if command in ('tick', 'schedule') and not started:
+                    raise Problem("Still clocked in from an earlier day. Fix it in Meckano")
+                if command == 'in':
+                    print(name, 'Already clocked in', data.get('checkinAt'))
+            else:
+                data = punch(page, 'in')
+                marker.write_text(today)
+                notify(f"{name} clocked in at {data.get('checkinAt')}")
+            if wanted:
+                start_task(page, wanted)
+                tasked.write_text(today)
+                print(name, 'Task running', flush=True)
         finally:
             browser.close()
 
@@ -222,7 +276,7 @@ def execute(command, name, account):
             return True
         except (Exception, SystemExit) as exc:
             # Playwright error messages may contain input values.
-            message = (f"{name}: {exc}" if isinstance(exc, OpenShift)
+            message = (f"{name}: {exc}" if isinstance(exc, Problem)
                        else f"Check Meckano {name} {command} ({type(exc).__name__})")
             if not problem.exists() or problem.read_text() != message:
                 problem.write_text(message)

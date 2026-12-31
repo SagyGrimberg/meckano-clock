@@ -27,6 +27,14 @@ bob_PASSWORD='replace-me'
 
 Replace the sample credentials and remove unused accounts. Names are case sensitive. Variable interpolation is disabled. The file contains plaintext passwords. Keep it owned by your user with mode 600. Anyone with access to the file can use every account listed. On a shared computer give each Linux user a private clone and file with only accounts they may access.
 
+## Task
+
+Set `MECKANO_TASK` in `.env` to the exact task name shown in Meckano to report it for every account listed. The task starts right after clock-in and stops right before clock-out. Leave it empty to report no task. It applies to `tick`, `in` and `out`, not to the random `schedule`.
+
+```dotenv
+MECKANO_TASK='1 - Example project - 12345'
+```
+
 ## Commands
 
 ```sh
@@ -77,4 +85,4 @@ Disable with `systemctl --user disable --now meckano-clock.timer`. For another c
 
 ## Existing Mac setup
 
-Use Google Chrome and install requirements in the virtual environment. The existing launch agent runs the same tick command. When no .env exists on macOS, the original mkano Keychain entry and existing state still work. Linux always requires .env.
+Use Google Chrome and install requirements in the virtual environment. The existing launch agent runs the same tick command. When .env is missing or has no `MECKANO_USERS` on macOS, the original mkano Keychain entry and existing state still work. Linux always requires .env.
