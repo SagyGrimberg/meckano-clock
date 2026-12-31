@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.py[cod]
+.DS_Store
+.env*
+*.log
+*.err
+*.out
+playwright/.auth/
+storageState.json
+test-results/
