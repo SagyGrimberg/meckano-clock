@@ -10,3 +10,4 @@ playwright/.auth/
 storageState.json
 test-results/
 !.env.example
+.schedule.lock

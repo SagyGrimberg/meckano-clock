@@ -60,7 +60,7 @@ class ClockTests(unittest.TestCase):
                 self.assertEqual(clock.punch(page, 'out')['state'], 'out')
             browser.close()
 
-    def tick(self, state, time, working, server):
+    def tick(self, state, time, working, server, command="tick"):
         """Run one tick at a time today against a fake Meckano; return the punches."""
         now = clock.at(dt.date(2026, 12, 31), dt.time.fromisoformat(time))
         punches = []
@@ -82,9 +82,39 @@ class ClockTests(unittest.TestCase):
                 patch.object(clock, 'login') as login:
             browser = login.launch.return_value
             browser.new_page.return_value.get_by_test_id.return_value.inner_text.return_value = recent
-            clock.run('tick', 'alice', None, state)
+            clock.run(command, 'alice', None, state)
             self.notified = notify.call_count
         return punches
+
+    def test_daily_schedule(self):
+        day = dt.date(2026, 12, 31)
+        slots = [clock.schedule(day, name) for name in ('alice', 'bob')]
+        self.assertNotEqual(*slots)
+        self.assertEqual(slots[0], clock.schedule(day, 'alice'))
+        self.assertNotEqual(slots[0], clock.schedule(day - dt.timedelta(days=1), 'alice'))
+        for start, end in slots:
+            self.assertTrue(dt.time(7, 30) <= start < dt.time(9))
+            self.assertTrue(dt.time(18) <= end < dt.time(20))
+        for offset in (1, 2):
+            for slot in slots[0]:
+                self.assertIsNone(clock.scheduled_action(clock.at(day + dt.timedelta(days=offset), slot), 'alice'))
+
+    def test_schedule_without_desktop(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+                clock, 'schedule', return_value=(dt.time(7, 30), dt.time(18, 30))):
+            state, server = clock.Path(directory), {'state': 'out'}
+            for time, expected in [('07:29', []), ('07:30', ['in']), ('08:10', []),
+                                   ('18:29', []), ('18:33', ['out']), ('19:00', [])]:
+                with self.subTest(time):
+                    self.assertEqual(self.tick(state, time, False, server, 'schedule'), expected)
+
+    def test_schedule_cutoffs_and_missing_checkin(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = clock.Path(directory)
+            self.assertEqual(self.tick(state, '09:00', False, {'state': 'out'}, 'schedule'), [])
+            self.assertEqual(self.tick(state, '19:59', False, {'state': 'in'}, 'schedule'), [])
+            (state / 'last-in').write_text('2026-12-31')
+            self.assertEqual(self.tick(state, '20:00', False, {'state': 'in'}, 'schedule'), [])
 
     def test_day(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -155,6 +185,14 @@ class LinuxTests(unittest.TestCase):
         execute.assert_called_once_with('tick', 'alice', 1)
         clock.main(['in', '--user', 'bob'])
         execute.assert_called_with('in', 'bob', 2)
+        execute.reset_mock()
+        with patch('builtins.print') as output:
+            clock.main(['preview'])
+            self.assertEqual(output.call_count, 2)
+            execute.assert_not_called()
+        clock.main(['schedule'])
+        self.assertEqual([call.args for call in execute.call_args_list],
+                         [('schedule', 'alice', 1), ('schedule', 'bob', 2)])
         execute.reset_mock()
         execute.side_effect = [False, True]
         with self.assertRaises(SystemExit):

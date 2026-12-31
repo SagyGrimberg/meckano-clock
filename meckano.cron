@@ -1,0 +1,1 @@
+* 7,8,18,19 * * 0-4 cd "$HOME/meckano-clock" && /usr/bin/flock -n .schedule.lock .venv/bin/python meckano_clock.py schedule >> schedule.log 2>&1
